@@ -50,8 +50,8 @@ jobs:
               applicationId = "com.lalinda.diary"
               minSdk = 26
               targetSdk = 34
-              versionCode = 2
-              versionName = "2.0"
+              versionCode = 3
+              versionName = "3.0"
             }
             compileOptions {
               sourceCompatibility = JavaVersion.VERSION_17
@@ -120,6 +120,24 @@ jobs:
             var M = 0
             var D = 0
             val MN = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+            val WD = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+            val EMO = arrayOf(
+              arrayOf("🩺", "doctor", "clinic", "hospital", "patient", "ward", "surgery", "dr "),
+              arrayOf("🎂", "birthday", "bday"),
+              arrayOf("🦴", "fossil", "museum", "paleo", "dino", "bone"),
+              arrayOf("📚", "exam", "study", "lecture", "class", "book", "read"),
+              arrayOf("✈️", "travel", "trip", "flight", "train", "hotel"),
+              arrayOf("💼", "meeting", "work", "office"),
+              arrayOf("💰", "pay", "bill", "bank", "money", "rent"),
+              arrayOf("🏃", "gym", "run", "walk", "exercise", "yoga"),
+              arrayOf("🍽️", "dinner", "lunch", "eat", "food"),
+              arrayOf("🎬", "party", "movie", "film"),
+              arrayOf("🤒", "sick", "fever", "medicine", "pain"),
+              arrayOf("🌿", "plant", "garden", "tree", "flower"),
+              arrayOf("🐾", "bird", "animal", "dog", "cat"),
+              arrayOf("📞", "call", "phone"),
+              arrayOf("🛒", "buy", "shop")
+            )
 
             override fun onCreate(s: Bundle?) {
               super.onCreate(s)
@@ -218,7 +236,7 @@ jobs:
               t.text = s
               t.textSize = 16f
               t.gravity = Gravity.CENTER
-              t.setPadding(0, 24, 0, 24)
+              t.setPadding(0, 16, 0, 16)
               if (has) {
                 t.setBackgroundColor(0xFFBFE3C0.toInt())
                 t.setTypeface(null, Typeface.BOLD)
@@ -229,6 +247,21 @@ jobs:
               p.setMargins(2, 2, 2, 2)
               t.layoutParams = p
               return t
+            }
+
+            fun em(e: E): String {
+              val s = (e.title + " " + e.notes).lowercase()
+              for (r in EMO) {
+                for (i in 1 until r.size) {
+                  if (s.contains(r[i])) return r[0]
+                }
+              }
+              return "📝"
+            }
+
+            fun short(e: E): String {
+              val t = (if (e.title.isNotBlank()) e.title else e.notes).replace("\n", " ").trim()
+              return em(e) + " " + (if (t.length > 28) t.substring(0, 28) + "…" else t)
             }
 
             fun body(e: E): String {
@@ -289,13 +322,33 @@ jobs:
               val days = c.getActualMaximum(Calendar.DAY_OF_MONTH)
               for (i in 0 until first) g.addView(cell("", false) {})
               for (d in 1..days) {
-                val has = items.any { it.y == Y && it.m == M && it.d == d }
-                g.addView(cell(d.toString(), has) {
+                val list = items.filter { it.y == Y && it.m == M && it.d == d }
+                val label = if (list.isEmpty()) d.toString() else d.toString() + "\n" + em(list[0])
+                g.addView(cell(label, list.isNotEmpty()) {
                   D = d
                   go(4)
                 })
               }
               root.addView(g)
+              txt("Month at a glance", 18f, true)
+              for (d in 1..days) {
+                val list = items.filter { it.y == Y && it.m == M && it.d == d }
+                if (list.isEmpty()) continue
+                c.set(Y, M, d)
+                val row = TextView(this)
+                row.text = d.toString() + " " + WD[c.get(Calendar.DAY_OF_WEEK) - 1] + "\n" + list.joinToString("\n") { short(it) }
+                row.textSize = 15f
+                row.setPadding(16, 16, 16, 16)
+                row.setBackgroundColor(0xFFEEF6EE.toInt())
+                val lp = LinearLayout.LayoutParams(-1, -2)
+                lp.setMargins(0, 8, 0, 8)
+                row.layoutParams = lp
+                row.setOnClickListener {
+                  D = d
+                  go(4)
+                }
+                root.addView(row)
+              }
               btn("Back") { go(2) }
             }
 
