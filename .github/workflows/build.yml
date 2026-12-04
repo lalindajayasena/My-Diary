@@ -14,6 +14,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: diary-keystore-v1
+      - name: Keep the same signature
+        run: |
+          mkdir -p ~/.android
+          test -f ~/.android/debug.keystore || keytool -genkey -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - name: Write project files
         run: |
           mkdir -p app/src/main/java/com/lalinda/diary
@@ -42,8 +50,8 @@ jobs:
               applicationId = "com.lalinda.diary"
               minSdk = 26
               targetSdk = 34
-              versionCode = 1
-              versionName = "1.0"
+              versionCode = 2
+              versionName = "2.0"
             }
             compileOptions {
               sourceCompatibility = JavaVersion.VERSION_17
@@ -79,8 +87,8 @@ jobs:
           import android.graphics.Typeface
           import android.os.Bundle
           import android.provider.CalendarContract
+          import android.view.Gravity
           import android.widget.*
-          import java.text.SimpleDateFormat
           import java.util.*
 
           class Db(c: Context) : SQLiteOpenHelper(c, "diary.db", null, 1) {
@@ -90,35 +98,42 @@ jobs:
             override fun onUpgrade(d: SQLiteDatabase, a: Int, b: Int) {}
           }
 
+          class E(val ts: Long, val title: String, val notes: String) {
+            val y: Int
+            val m: Int
+            val d: Int
+            init {
+              val c = Calendar.getInstance()
+              c.timeInMillis = ts
+              y = c.get(Calendar.YEAR)
+              m = c.get(Calendar.MONTH)
+              d = c.get(Calendar.DAY_OF_MONTH)
+            }
+          }
+
           class MainActivity : Activity() {
-            lateinit var box: LinearLayout
-            lateinit var head: TextView
+            lateinit var root: LinearLayout
+            lateinit var sv: ScrollView
+            val items = ArrayList<E>()
+            var level = 0
+            var Y = 0
+            var M = 0
+            var D = 0
+            val MN = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
             override fun onCreate(s: Bundle?) {
               super.onCreate(s)
-              val root = LinearLayout(this)
+              sv = ScrollView(this)
+              root = LinearLayout(this)
               root.orientation = LinearLayout.VERTICAL
               root.setPadding(32, 80, 32, 32)
-              head = TextView(this)
-              head.textSize = 22f
-              val row = LinearLayout(this)
-              val b1 = Button(this)
-              b1.text = "Sync"
-              b1.setOnClickListener { sync() }
-              val b2 = Button(this)
-              b2.text = "Backup"
-              b2.setOnClickListener { backup() }
-              row.addView(b1)
-              row.addView(b2)
-              box = LinearLayout(this)
-              box.orientation = LinearLayout.VERTICAL
-              val sv = ScrollView(this)
-              sv.addView(box)
-              root.addView(head)
-              root.addView(row)
-              root.addView(sv)
-              setContentView(root)
+              sv.addView(root)
+              setContentView(sv)
               sync()
+            }
+
+            override fun onBackPressed() {
+              if (level == 0) super.onBackPressed() else go(level - 1)
             }
 
             override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) {
@@ -128,67 +143,177 @@ jobs:
             fun sync() {
               if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 1)
-                return
-              }
-              val db = Db(this).writableDatabase
-              val cols = arrayOf(
-                CalendarContract.Events._ID,
-                CalendarContract.Events.TITLE,
-                CalendarContract.Events.DESCRIPTION,
-                CalendarContract.Events.DTSTART
-              )
-              val c = contentResolver.query(CalendarContract.Events.CONTENT_URI, cols,
-                CalendarContract.Events.DELETED + "=0", null, null)
-              c?.use {
-                while (it.moveToNext()) {
-                  val v = ContentValues()
-                  v.put("id", it.getString(0))
-                  v.put("title", it.getString(1) ?: "")
-                  v.put("notes", it.getString(2) ?: "")
-                  v.put("ts", it.getLong(3))
-                  db.insertWithOnConflict("e", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+              } else {
+                val db = Db(this).writableDatabase
+                val cols = arrayOf(
+                  CalendarContract.Events._ID,
+                  CalendarContract.Events.TITLE,
+                  CalendarContract.Events.DESCRIPTION,
+                  CalendarContract.Events.DTSTART
+                )
+                val c = contentResolver.query(CalendarContract.Events.CONTENT_URI, cols,
+                  CalendarContract.Events.DELETED + "=0", null, null)
+                c?.use {
+                  while (it.moveToNext()) {
+                    val v = ContentValues()
+                    v.put("id", it.getString(0))
+                    v.put("title", it.getString(1) ?: "")
+                    v.put("notes", it.getString(2) ?: "")
+                    v.put("ts", it.getLong(3))
+                    db.insertWithOnConflict("e", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+                  }
                 }
               }
-              show()
+              load()
+              render()
             }
 
-            fun rows(): List<Array<String>> {
-              val out = ArrayList<Array<String>>()
-              val f = SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault())
+            fun load() {
+              items.clear()
               val q = Db(this).readableDatabase.rawQuery("SELECT ts,title,notes FROM e ORDER BY ts DESC", null)
               q.use {
                 while (it.moveToNext()) {
-                  out.add(arrayOf(f.format(Date(it.getLong(0))), it.getString(1), it.getString(2)))
+                  items.add(E(it.getLong(0), it.getString(1) ?: "", it.getString(2) ?: ""))
                 }
               }
-              return out
             }
 
-            fun show() {
-              val r = rows()
-              head.text = "My Diary: " + r.size + " memories"
-              box.removeAllViews()
-              var last = ""
-              for (x in r) {
-                if (x[0] != last) {
-                  val d = TextView(this)
-                  d.text = x[0]
-                  d.textSize = 18f
-                  d.setTypeface(null, Typeface.BOLD)
-                  d.setPadding(0, 32, 0, 4)
-                  box.addView(d)
-                  last = x[0]
-                }
-                val t = TextView(this)
-                t.text = x[1] + (if (x[2].isNotEmpty()) "\n" + x[2] else "")
-                t.textSize = 16f
-                box.addView(t)
+            fun go(l: Int) {
+              level = l
+              render()
+            }
+
+            fun render() {
+              root.removeAllViews()
+              when (level) {
+                0 -> home()
+                1 -> years()
+                2 -> months()
+                3 -> calendar()
+                else -> day()
               }
+              sv.scrollTo(0, 0)
+            }
+
+            fun txt(s: String, size: Float, bold: Boolean = false): TextView {
+              val t = TextView(this)
+              t.text = s
+              t.textSize = size
+              if (bold) t.setTypeface(null, Typeface.BOLD)
+              t.setPadding(0, 12, 0, 12)
+              root.addView(t)
+              return t
+            }
+
+            fun btn(s: String, f: () -> Unit): Button {
+              val b = Button(this)
+              b.text = s
+              b.setOnClickListener { f() }
+              root.addView(b)
+              return b
+            }
+
+            fun cell(s: String, has: Boolean, f: () -> Unit): TextView {
+              val t = TextView(this)
+              t.text = s
+              t.textSize = 16f
+              t.gravity = Gravity.CENTER
+              t.setPadding(0, 24, 0, 24)
+              if (has) {
+                t.setBackgroundColor(0xFFBFE3C0.toInt())
+                t.setTypeface(null, Typeface.BOLD)
+                t.setOnClickListener { f() }
+              }
+              val p = GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f))
+              p.width = 0
+              p.setMargins(2, 2, 2, 2)
+              t.layoutParams = p
+              return t
+            }
+
+            fun body(e: E): String {
+              return e.title + (if (e.notes.isNotEmpty()) "\n" + e.notes else "")
+            }
+
+            fun home() {
+              txt("My Diary", 26f, true)
+              txt(items.size.toString() + " memories saved", 16f)
+              val now = Calendar.getInstance()
+              val ty = now.get(Calendar.YEAR)
+              val tm = now.get(Calendar.MONTH)
+              val td = now.get(Calendar.DAY_OF_MONTH)
+              txt("On This Day (" + td + " " + MN[tm] + ")", 20f, true)
+              val list = items.filter { it.m == tm && it.d == td && it.y != ty }
+              if (list.isEmpty()) txt("No notes on this date in other years.", 16f)
+              for (e in list) {
+                txt(e.y.toString(), 17f, true)
+                txt(body(e), 16f)
+              }
+              btn("Open calendar") { go(1) }
+              btn("Sync") { sync() }
+              btn("Backup") { backup() }
+            }
+
+            fun years() {
+              txt("Choose a year", 24f, true)
+              for (y in items.map { it.y }.distinct().sortedDescending()) {
+                btn(y.toString() + "   (" + items.count { it.y == y } + " notes)") {
+                  Y = y
+                  go(2)
+                }
+              }
+              btn("Back") { go(0) }
+            }
+
+            fun months() {
+              txt(Y.toString(), 24f, true)
+              for (m in 0..11) {
+                val n = items.count { it.y == Y && it.m == m }
+                val b = btn(MN[m] + "   (" + n + ")") {
+                  M = m
+                  go(3)
+                }
+                if (n == 0) b.alpha = 0.4f
+              }
+              btn("Back") { go(1) }
+            }
+
+            fun calendar() {
+              txt(MN[M] + " " + Y, 24f, true)
+              val g = GridLayout(this)
+              g.columnCount = 7
+              for (n in arrayOf("S", "M", "T", "W", "T", "F", "S")) g.addView(cell(n, false) {})
+              val c = Calendar.getInstance()
+              c.set(Y, M, 1)
+              val first = c.get(Calendar.DAY_OF_WEEK) - 1
+              val days = c.getActualMaximum(Calendar.DAY_OF_MONTH)
+              for (i in 0 until first) g.addView(cell("", false) {})
+              for (d in 1..days) {
+                val has = items.any { it.y == Y && it.m == M && it.d == d }
+                g.addView(cell(d.toString(), has) {
+                  D = d
+                  go(4)
+                })
+              }
+              root.addView(g)
+              btn("Back") { go(2) }
+            }
+
+            fun day() {
+              txt(D.toString() + " " + MN[M] + " " + Y, 24f, true)
+              for (e in items.filter { it.y == Y && it.m == M && it.d == D }) {
+                txt(e.title, 20f, true)
+                if (e.notes.isNotEmpty()) txt(e.notes, 18f)
+              }
+              btn("Back") { go(3) }
             }
 
             fun backup() {
               val sb = StringBuilder()
-              for (x in rows()) sb.append(x[0]).append("\n").append(x[1]).append("\n").append(x[2]).append("\n\n")
+              for (e in items) {
+                sb.append(e.d).append(" ").append(MN[e.m]).append(" ").append(e.y).append("\n")
+                sb.append(e.title).append("\n").append(e.notes).append("\n\n")
+              }
               val i = Intent(Intent.ACTION_SEND)
               i.type = "text/plain"
               i.putExtra(Intent.EXTRA_TEXT, sb.toString())
