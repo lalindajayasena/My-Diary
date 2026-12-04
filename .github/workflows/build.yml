@@ -1,0 +1,204 @@
+name: Build Diary APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Write project files
+        run: |
+          mkdir -p app/src/main/java/com/lalinda/diary
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Diary"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+            id("com.android.application") version "8.5.0" apply false
+            id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          echo "org.gradle.jvmargs=-Xmx2g" > gradle.properties
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+            id("com.android.application")
+            id("org.jetbrains.kotlin.android")
+          }
+          android {
+            namespace = "com.lalinda.diary"
+            compileSdk = 34
+            defaultConfig {
+              applicationId = "com.lalinda.diary"
+              minSdk = 26
+              targetSdk = 34
+              versionCode = 1
+              versionName = "1.0"
+            }
+            compileOptions {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+            }
+            kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.READ_CALENDAR"/>
+            <application android:label="My Diary" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/lalinda/diary/MainActivity.kt <<'EOF'
+          package com.lalinda.diary
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.ContentValues
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.database.sqlite.SQLiteDatabase
+          import android.database.sqlite.SQLiteOpenHelper
+          import android.graphics.Typeface
+          import android.os.Bundle
+          import android.provider.CalendarContract
+          import android.widget.*
+          import java.text.SimpleDateFormat
+          import java.util.*
+
+          class Db(c: Context) : SQLiteOpenHelper(c, "diary.db", null, 1) {
+            override fun onCreate(d: SQLiteDatabase) {
+              d.execSQL("CREATE TABLE e(id TEXT PRIMARY KEY, ts INTEGER, title TEXT, notes TEXT)")
+            }
+            override fun onUpgrade(d: SQLiteDatabase, a: Int, b: Int) {}
+          }
+
+          class MainActivity : Activity() {
+            lateinit var box: LinearLayout
+            lateinit var head: TextView
+
+            override fun onCreate(s: Bundle?) {
+              super.onCreate(s)
+              val root = LinearLayout(this)
+              root.orientation = LinearLayout.VERTICAL
+              root.setPadding(32, 80, 32, 32)
+              head = TextView(this)
+              head.textSize = 22f
+              val row = LinearLayout(this)
+              val b1 = Button(this)
+              b1.text = "Sync"
+              b1.setOnClickListener { sync() }
+              val b2 = Button(this)
+              b2.text = "Backup"
+              b2.setOnClickListener { backup() }
+              row.addView(b1)
+              row.addView(b2)
+              box = LinearLayout(this)
+              box.orientation = LinearLayout.VERTICAL
+              val sv = ScrollView(this)
+              sv.addView(box)
+              root.addView(head)
+              root.addView(row)
+              root.addView(sv)
+              setContentView(root)
+              sync()
+            }
+
+            override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) {
+              if (g.isNotEmpty() && g[0] == PackageManager.PERMISSION_GRANTED) sync()
+            }
+
+            fun sync() {
+              if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 1)
+                return
+              }
+              val db = Db(this).writableDatabase
+              val cols = arrayOf(
+                CalendarContract.Events._ID,
+                CalendarContract.Events.TITLE,
+                CalendarContract.Events.DESCRIPTION,
+                CalendarContract.Events.DTSTART
+              )
+              val c = contentResolver.query(CalendarContract.Events.CONTENT_URI, cols,
+                CalendarContract.Events.DELETED + "=0", null, null)
+              c?.use {
+                while (it.moveToNext()) {
+                  val v = ContentValues()
+                  v.put("id", it.getString(0))
+                  v.put("title", it.getString(1) ?: "")
+                  v.put("notes", it.getString(2) ?: "")
+                  v.put("ts", it.getLong(3))
+                  db.insertWithOnConflict("e", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+              }
+              show()
+            }
+
+            fun rows(): List<Array<String>> {
+              val out = ArrayList<Array<String>>()
+              val f = SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault())
+              val q = Db(this).readableDatabase.rawQuery("SELECT ts,title,notes FROM e ORDER BY ts DESC", null)
+              q.use {
+                while (it.moveToNext()) {
+                  out.add(arrayOf(f.format(Date(it.getLong(0))), it.getString(1), it.getString(2)))
+                }
+              }
+              return out
+            }
+
+            fun show() {
+              val r = rows()
+              head.text = "My Diary: " + r.size + " memories"
+              box.removeAllViews()
+              var last = ""
+              for (x in r) {
+                if (x[0] != last) {
+                  val d = TextView(this)
+                  d.text = x[0]
+                  d.textSize = 18f
+                  d.setTypeface(null, Typeface.BOLD)
+                  d.setPadding(0, 32, 0, 4)
+                  box.addView(d)
+                  last = x[0]
+                }
+                val t = TextView(this)
+                t.text = x[1] + (if (x[2].isNotEmpty()) "\n" + x[2] else "")
+                t.textSize = 16f
+                box.addView(t)
+              }
+            }
+
+            fun backup() {
+              val sb = StringBuilder()
+              for (x in rows()) sb.append(x[0]).append("\n").append(x[1]).append("\n").append(x[2]).append("\n\n")
+              val i = Intent(Intent.ACTION_SEND)
+              i.type = "text/plain"
+              i.putExtra(Intent.EXTRA_TEXT, sb.toString())
+              startActivity(Intent.createChooser(i, "Save my diary"))
+            }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diary-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
